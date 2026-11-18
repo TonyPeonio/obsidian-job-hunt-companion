@@ -21,8 +21,14 @@ function postingNote(): string {
 const QUESTIONS = JSON.stringify({ questions: [{ kind: "technical", question: "How do you test a Python service?", checking: "Testing habits." }] });
 const TAILORING = JSON.stringify({ matches: [{ requirement: "2+ years writing production Python", bullet: "Wrote Python ingestion services with pytest coverage above 90%" }], gaps: ["dbt"], rewordings: [] });
 
-function harness(files: Record<string, string>, reply: string | Error, settings: Partial<JobHuntSettings> = {}) {
+const TAILORING_2 = JSON.stringify({ matches: [], gaps: ["kubernetes"], rewordings: [{ original: "Built an Airflow DAG that loads sensor data into BigQuery", suggestion: "Built and ran an Airflow DAG that loads sensor data into BigQuery" }] });
+const QUESTIONS_2 = JSON.stringify({ questions: [{ kind: "behavioural", question: "Tell me about a deadline you missed.", checking: "Ownership." }] });
+
+/** `data` is what the plugin's data.json holds when the plugin starts (null: first start). */
+function harness(files: Record<string, string>, reply: string | Error, settings: Partial<JobHuntSettings> = {}, data: unknown = null) {
 	const store = new Map(Object.entries(files));
+	const model = { reply };
+	const disk = { data };
 	const vault: VaultAccess = {
 		listNotes: (): NoteInfo[] =>
 			Array.from(store.keys())
@@ -59,13 +65,17 @@ function harness(files: Record<string, string>, reply: string | Error, settings:
 		settings: { ...DEFAULT_SETTINGS, ...settings },
 		client: {
 			chat: async () => {
-				if (reply instanceof Error) throw reply;
-				return reply;
+				if (model.reply instanceof Error) throw model.reply;
+				return model.reply;
 			},
+		},
+		loadData: async () => disk.data,
+		saveData: async (d: unknown) => {
+			disk.data = JSON.parse(JSON.stringify(d)) as unknown;
 		},
 	});
 	const file = Object.assign(new TFile(), { path: NOTE, basename: "Acme - Engineer" }) as unknown as Parameters<JobHuntCompanionPlugin["tailor"]>[0];
-	return { plugin, store, file };
+	return { plugin, store, file, model, disk };
 }
 
 beforeEach(() => {
@@ -151,6 +161,124 @@ describe("Tailor resume to this posting", () => {
 		// Before the fix: "Ollama error: ENOENT: no such file or directory…".
 		expect(shown).toContain(`Could not update ${NOTE}: ENOENT`);
 		expect(shown).not.toContain("Ollama error");
+	});
+});
+
+// A change the user makes to a line the plugin wrote (a remark added to a keyword gap, a
+// reworded question) still looks like a generated line, so reading the section cannot tell it
+// from an untouched one. The plugin remembers a fingerprint of each section it writes.
+describe("A section the plugin wrote and the user then changed, run again", () => {
+	const MINE = "- dbt (covered by the March course; say so in the cover letter)";
+	const ALSO_MINE = "- airflow sensors: ask Priya what they use";
+
+	/** Tailor once, then the user adds a remark to the gap line and a bullet of their own to the same list. */
+	async function tailoredAndAnnotated(settings: Partial<JobHuntSettings> = {}) {
+		const h = harness({ [NOTE]: postingNote(), "Resume.md": RESUME }, TAILORING, settings);
+		await h.plugin.tailor(h.file);
+		expect(h.store.get(NOTE)).toContain("### Keyword gaps\n\n- dbt\n");
+		h.store.set(NOTE, h.store.get(NOTE)!.replace("### Keyword gaps\n\n- dbt\n", `### Keyword gaps\n\n${MINE}\n${ALSO_MINE}\n`));
+		h.model.reply = TAILORING_2;
+		Notice.shown = [];
+		return h;
+	}
+
+	function expectKept(after: string): void {
+		expect(after).toContain(MINE);
+		expect(after).toContain(ALSO_MINE);
+		expect(after).toMatch(/## Tailoring\n\n_Written[^\n]*\n\n### Matches\n\n_No resume bullet[^\n]*\n\n### Keyword gaps\n\n- kubernetes\n/);
+		expect(after).toMatch(/\n## Tailoring \(earlier, kept \d{4}-\d{2}-\d{2}\)\n/);
+		expect(Notice.shown.join("\n")).toMatch(/was not replaced: it is now under "Tailoring \(earlier, kept \d{4}-\d{2}-\d{2}\)"/);
+	}
+
+	it("keeps a remark added to a keyword-gap line and a bullet added to that list when Tailor runs again", async () => {
+		const h = await tailoredAndAnnotated();
+		await h.plugin.tailor(h.file);
+		// Before the fix both lines were deleted with the old section: each looks like a generated bullet.
+		expectKept(h.store.get(NOTE)!);
+	});
+
+	it("keeps a question the user reworded when Draft interview prep runs again", async () => {
+		const h = harness({ [NOTE]: postingNote() }, QUESTIONS);
+		await h.plugin.interviewPrep(h.file);
+		const reworded = "1. **How do you test a Python service that talks to BigQuery? (Priya was asked this)** _(technical)_";
+		expect(h.store.get(NOTE)).toContain("1. **How do you test a Python service?** _(technical)_");
+		h.store.set(NOTE, h.store.get(NOTE)!.replace("1. **How do you test a Python service?** _(technical)_", reworded));
+		h.model.reply = QUESTIONS_2;
+		await h.plugin.interviewPrep(h.file);
+		const after = h.store.get(NOTE)!;
+		// Before the fix the reworded question was replaced by the new draft.
+		expect(after).toContain(reworded);
+		expect(after).toContain("1. **Tell me about a deadline you missed.** _(behavioural)_");
+		expect(after).toMatch(/\n## Interview prep \(earlier, kept \d{4}-\d{2}-\d{2}\)\n/);
+	});
+
+	it("replaces a section it wrote that nobody changed, and its settings are saved as before", async () => {
+		const h = harness({ [NOTE]: postingNote(), "Resume.md": RESUME }, TAILORING, { model: "m2" });
+		await h.plugin.tailor(h.file);
+		// Blank lines and spaces at line ends (an editor's doing) are not a change.
+		h.store.set(NOTE, h.store.get(NOTE)!.replace("### Keyword gaps\n\n- dbt\n", "### Keyword gaps\n\n\n- dbt  \n"));
+		h.model.reply = TAILORING_2;
+		Notice.shown = [];
+		await h.plugin.tailor(h.file);
+		const after = h.store.get(NOTE)!;
+		expect(after).not.toContain("earlier, kept");
+		expect(after).not.toContain("- dbt");
+		expect(after).toContain("- kubernetes");
+		expect(after.match(/^## Tailoring/gm)).toHaveLength(1);
+		expect(Notice.shown.join("\n")).not.toContain("was not replaced");
+		expect(h.disk.data).toMatchObject({ ...DEFAULT_SETTINGS, model: "m2" });
+	});
+
+	it("still knows its section after the note is renamed", async () => {
+		const h = await tailoredAndAnnotated();
+		const moved = "Jobs/Acme - Senior Engineer.md";
+		h.store.set(moved, h.store.get(NOTE)!);
+		h.store.delete(NOTE);
+		(h.file as unknown as { path: string }).path = moved;
+		h.plugin.pathRenamed(NOTE, moved);
+		await h.plugin.tailor(h.file);
+		expectKept(h.store.get(moved)!);
+	});
+
+	it("still knows its section after the jobs folder is renamed", async () => {
+		const h = await tailoredAndAnnotated();
+		const moved = NOTE.replace("Jobs/", "Applications 2026/");
+		h.store.set(moved, h.store.get(NOTE)!);
+		h.store.delete(NOTE);
+		(h.file as unknown as { path: string }).path = moved;
+		// Obsidian reports the folder; whether it also reports each note inside was not observed.
+		h.plugin.pathRenamed("Jobs", "Applications 2026");
+		await h.plugin.tailor(h.file);
+		expectKept(h.store.get(moved)!);
+	});
+
+	it("still knows its section after a restart, and the fingerprints do not end up among the settings", async () => {
+		const first = await tailoredAndAnnotated({ model: "m2" });
+		const h = harness({ [NOTE]: first.store.get(NOTE)!, "Resume.md": RESUME }, TAILORING_2, {}, first.disk.data);
+		await h.plugin.loadSettings();
+		expect(h.plugin.settings).toEqual({ ...DEFAULT_SETTINGS, model: "m2" });
+		await h.plugin.tailor(h.file);
+		expectKept(h.store.get(NOTE)!);
+	});
+
+	it("reads data.json from 0.1.0, or one that was damaged, without failing", async () => {
+		const old = harness({}, "", {}, { ...DEFAULT_SETTINGS, jobsFolder: "Work" });
+		await old.plugin.loadSettings();
+		expect(old.plugin.settings.jobsFolder).toBe("Work");
+		const odd = harness({ [NOTE]: postingNote(), "Resume.md": RESUME }, TAILORING, {}, { written: { [NOTE]: "not a map", other: { tailoring: 7 } } });
+		await odd.plugin.loadSettings();
+		await odd.plugin.tailor(odd.file);
+		expect(odd.store.get(NOTE)).toContain("- dbt");
+	});
+
+	it("still writes the section, and says so, when the fingerprint cannot be saved", async () => {
+		const h = harness({ [NOTE]: postingNote(), "Resume.md": RESUME }, TAILORING);
+		(h.plugin as unknown as { saveData: () => Promise<void> }).saveData = async () => {
+			throw new Error("EPERM: data.json is read-only");
+		};
+		await h.plugin.tailor(h.file);
+		expect(h.store.get(NOTE)).toContain("### Keyword gaps\n\n- dbt\n");
+		expect(Notice.shown.join("\n")).toContain("Tailoring written: 1 matches, 1 gaps, 0 rewordings.");
 	});
 });
 

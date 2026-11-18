@@ -104,15 +104,19 @@ keywords:
 ````
 
 `## Tailoring` and `## Interview prep` are added (or replaced) by their commands. A section you
-have written in is not replaced: when you run the command again and the old section holds
-anything the plugin did not write (an answer after `My answer:`, a paragraph of your own), the
-old section stays, complete, under `## Interview prep (earlier, kept <date>)` (or
-`## Tailoring (earlier, kept <date>)`) right below the new one. Two limits: a bullet you add to
-the keyword gaps list looks like a generated one, and so does a change to the wording of a
-generated line; neither is noticed. A reply with no questions, or with no matches, gaps or
-rewordings at all, is not written. Everything else in the note is yours; the plugin edits only
-the frontmatter key it changes and the section it owns. A section ends at the next `## ` or `# `
-heading.
+have added to or changed is not replaced: when you run the command again, the old section stays,
+complete, under `## Interview prep (earlier, kept <date>)` (or
+`## Tailoring (earlier, kept <date>)`) right below the new one, and the notice says so. The
+plugin tells by a fingerprint (a length and a hash, no note text) of the section as it last wrote
+it, kept in its own data file beside the settings and carried along when you rename or move the
+note in Obsidian. Blank lines and spaces at line ends do not count as a change. One limit: where
+there is no fingerprint (a section written by 0.1.0, a note renamed while Obsidian was closed or
+the plugin was off, a vault on another device that does not sync the plugin's data), the plugin
+reads the section instead. That sees an answer after `My answer:` or a paragraph of your own, but
+not a bullet you add to the keyword gaps list or a change to the wording of a generated line;
+those are replaced. A reply with no questions, or with no matches, gaps or rewordings at all, is
+not written. Everything else in the note is yours; the plugin edits only the frontmatter key it
+changes and the section it owns. A section ends at the next `## ` or `# ` heading.
 
 ### How it works
 
@@ -156,8 +160,9 @@ The plugin makes network requests only to the Ollama URL you set (localhost by d
 when you run *Add a posting* (which first asks whether Ollama is there), *Tailor* or *Interview
 prep*, or open the plugin's settings (which lists the installed models). It does not
 talk to job boards, does not fetch the posting URL you paste, and sends nothing anywhere else. It
-reads the notes in the jobs folder and your resume note, and writes under the jobs folder. No
-telemetry, no accounts.
+reads the notes in the jobs folder and your resume note, and writes under the jobs folder, to the
+calendar file path if you turned the export on, and to its own data file (settings and the
+section fingerprints). No telemetry, no accounts.
 
 ## Development
 

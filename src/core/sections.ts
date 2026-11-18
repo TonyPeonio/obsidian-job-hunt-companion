@@ -88,6 +88,29 @@ export function replaceGeneratedSection(content: string, heading: string, body: 
 	return { content: [...lines.slice(0, s.start), ...block, ...lines.slice(s.start + 1)].join("\n"), kept };
 }
 
+/**
+ * A fingerprint of a section body: its length and a hash of its lines, with blank lines and
+ * spaces at line ends left out (an editor adds and removes those on its own). The plugin stores
+ * it for a section it has just written; on the next run a body with another fingerprint has
+ * been changed since, however much the change looks like a generated line.
+ */
+export function sectionPrint(bodyLines: string[]): string {
+	const text = bodyLines
+		.map((l) => l.trimEnd())
+		.filter((l) => l !== "")
+		.join("\n");
+	let h1 = 0xdeadbeef;
+	let h2 = 0x41c6ce57;
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		h1 = Math.imul(h1 ^ c, 2654435761);
+		h2 = Math.imul(h2 ^ c, 1597334677);
+	}
+	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+	return `${text.length}:${(h2 >>> 0).toString(16).padStart(8, "0")}${(h1 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
 /** Appends `line` to the end of `## heading`'s list (creating the section at the end when missing). */
 export function appendToSection(content: string, heading: string, line: string): string {
 	const lines = splitLines(content);

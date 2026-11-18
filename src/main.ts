@@ -7,7 +7,7 @@ import { interviewPrepHasUserText, interviewSystemPrompt, interviewUserMessage, 
 import { parsePostingNote, postingFileName, renderPostingNote, type PostingNote } from "./core/note";
 import { OllamaClient, explainOllamaError } from "./core/ollama";
 import { emptyModelPosting, extractionSystemPrompt, extractionUserMessage, mergePosting, parseJsonReply, validateModelPosting, type ModelPosting } from "./core/posting";
-import { appendToSection, replaceGeneratedSection } from "./core/sections";
+import { appendToSection, replaceGeneratedSection, sectionPrint, splitLines } from "./core/sections";
 import { applyStatus, timelineLine } from "./core/status";
 import { parseTailoring, renderTailoring, resumeBullets, tailorSystemPrompt, tailorUserMessage, tailoringHasUserText, tailoringIsEmpty } from "./core/tailor";
 import { writeNote } from "./core/vault";
@@ -19,17 +19,39 @@ import { StatusModal } from "./status-modal";
 
 /** The sentence a Notice adds when an earlier section was kept rather than replaced. */
 function keptNote(kept: string | null): string {
-	return kept ? ` The earlier section had text of yours in it, so it was not replaced: it is now under "${kept}", right below the new one.` : "";
+	return kept ? ` The earlier section was not as the plugin wrote it (you added to it or changed it), so it was not replaced: it is now under "${kept}", right below the new one.` : "";
+}
+
+/** Note path → heading (lower case) → `sectionPrint` of the body the plugin last wrote there. */
+type WrittenSections = Record<string, Record<string, string>>;
+
+/** The fingerprints as read from data.json; anything that is not a map of maps of strings is dropped. */
+function readWritten(raw: unknown): WrittenSections {
+	const out: WrittenSections = {};
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+	for (const [path, prints] of Object.entries(raw as Record<string, unknown>)) {
+		if (!prints || typeof prints !== "object" || Array.isArray(prints)) continue;
+		const known: Record<string, string> = {};
+		for (const [heading, print] of Object.entries(prints as Record<string, unknown>)) if (typeof print === "string") known[heading] = print;
+		if (Object.keys(known).length > 0) out[path] = known;
+	}
+	return out;
 }
 
 export default class JobHuntCompanionPlugin extends Plugin {
 	settings: JobHuntSettings = { ...DEFAULT_SETTINGS };
+	/**
+	 * What the plugin last wrote under `## Tailoring` and `## Interview prep`, per note, as
+	 * fingerprints. Saved in data.json beside the settings (key `written`), never in a note.
+	 */
+	written: WrittenSections = {};
 	client!: OllamaClient;
 	vault!: ObsidianVault;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
 		this.vault = new ObsidianVault(this.app);
+		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.pathRenamed(oldPath, file.path)));
 		this.client = new OllamaClient(
 			() => this.settings.ollamaUrl,
 			(...args) => fetch(...args),
@@ -276,16 +298,23 @@ export default class JobHuntCompanionPlugin extends Plugin {
 
 	/**
 	 * Writes a regenerated section and its Timeline line into the note as it is now (not as it
-	 * was when the model was asked). An earlier section holding text of the user's is kept
+	 * was when the model was asked). An earlier section the user has added to or changed is kept
 	 * under a dated heading instead of being replaced; resolves with that heading, with null
 	 * when nothing had to be kept, and with undefined (after a Notice) when the note could not
 	 * be written.
+	 *
+	 * Changed or not: when the plugin has a fingerprint of what it last wrote in this note under
+	 * this heading, the section is unchanged only if it still has that fingerprint. Without one
+	 * (a section written by 0.1.0, a note renamed while the plugin was off, a vault synced
+	 * without the plugin's data) `hasUserText` reads the section, which cannot see a change that
+	 * still looks like a generated line.
 	 */
 	private async writeGeneratedSection(file: TFile, heading: string, body: string, hasUserText: (bodyLines: string[]) => boolean, timeline: string, date: string): Promise<string | null | undefined> {
 		const outcome: { kept: string | null } = { kept: null };
+		const known = this.written[file.path]?.[heading.toLowerCase()];
 		try {
 			await this.app.vault.process(file, (content) => {
-				const replaced = replaceGeneratedSection(content, heading, body, hasUserText, `${heading} (earlier, kept ${date})`);
+				const replaced = replaceGeneratedSection(content, heading, body, (lines) => (known !== undefined ? sectionPrint(lines) !== known : hasUserText(lines)), `${heading} (earlier, kept ${date})`);
 				outcome.kept = replaced.kept;
 				return appendToSection(replaced.content, "Timeline", timeline);
 			});
@@ -294,7 +323,35 @@ export default class JobHuntCompanionPlugin extends Plugin {
 			new Notice(`Could not update ${file.path}: ${(err as Error).message}`, 10000);
 			return undefined;
 		}
+		this.written[file.path] = { ...this.written[file.path], [heading.toLowerCase()]: sectionPrint(splitLines(body)) };
+		try {
+			await this.saveSettings();
+		} catch {
+			// The note is written and the fingerprint is in memory. If it never reaches data.json,
+			// the next start falls back to reading the section, as for a note from 0.1.0.
+		}
 		return outcome.kept;
+	}
+
+	/**
+	 * Moves the fingerprints along when a note, or a folder with notes in it, is renamed or
+	 * moved, so that the note's sections are still known under its new path.
+	 */
+	pathRenamed(oldPath: string, newPath: string): void {
+		const inFolder = `${oldPath}/`;
+		const stay: WrittenSections = {};
+		const moved: WrittenSections = {};
+		for (const [path, prints] of Object.entries(this.written)) {
+			if (path === oldPath) moved[newPath] = prints;
+			else if (path.startsWith(inFolder)) moved[`${newPath}/${path.slice(inFolder.length)}`] = prints;
+			else stay[path] = prints;
+		}
+		if (Object.keys(moved).length === 0) return;
+		// A fingerprint already stored under the new path belonged to a note that is no longer there.
+		this.written = { ...stay, ...moved };
+		void this.saveSettings().catch(() => {
+			// Kept in memory; see writeGeneratedSection for what a failed save means.
+		});
 	}
 
 	private async readPosting(file: TFile): Promise<PostingNote | null> {
@@ -338,11 +395,14 @@ export default class JobHuntCompanionPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		const data = (await this.loadData()) as Partial<JobHuntSettings> | null;
-		this.settings = { ...DEFAULT_SETTINGS, ...(data ?? {}) };
+		const data = ((await this.loadData()) ?? {}) as Partial<JobHuntSettings> & { written?: unknown };
+		const { written, ...settings } = data;
+		this.settings = { ...DEFAULT_SETTINGS, ...settings };
+		this.written = readWritten(written);
 	}
 
+	/** Saves the settings and, beside them, the fingerprints of the sections the plugin wrote. */
 	async saveSettings(): Promise<void> {
-		await this.saveData(this.settings);
+		await this.saveData({ ...this.settings, written: this.written });
 	}
 }
