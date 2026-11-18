@@ -53,9 +53,16 @@ export function uidFor(path: string): string {
 	return `job-hunt-${slug}@job-hunt-companion`;
 }
 
+const PRODID = "-//Job Hunt Companion for Obsidian//EN";
+
+/** True when an existing file at the calendar path may be rewritten: it is empty or a calendar this plugin wrote. */
+export function isOwnCalendar(content: string): boolean {
+	return content.trim() === "" || (content.startsWith("BEGIN:VCALENDAR") && content.includes(`PRODID:${PRODID}`));
+}
+
 /** One VEVENT per active posting with a deadline on or after `today`, sorted by deadline. */
 export function renderIcs(jobs: JobRecord[], today: string, now: Date): string {
-	const lines: string[] = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Job Hunt Companion for Obsidian//EN", "CALSCALE:GREGORIAN", "X-WR-CALNAME:Job deadlines"];
+	const lines: string[] = ["BEGIN:VCALENDAR", "VERSION:2.0", `PRODID:${PRODID}`,"CALSCALE:GREGORIAN", "X-WR-CALNAME:Job deadlines"];
 	const stamp = icsUtc(now);
 	const due = jobs.filter((j) => j.deadline && j.deadline >= today && j.active).sort((a, b) => a.deadline!.localeCompare(b.deadline!) || a.company.localeCompare(b.company));
 	for (const j of due) {

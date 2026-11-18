@@ -62,14 +62,10 @@ export function renderPostingNote(p: PostingNoteInput): string {
 	const fence = fenceFor(p.postingText);
 	const bullets = (items: string[], empty: string) => (items.length ? items.map((i) => `- ${i}`).join("\n") : `_${empty}_`);
 	const contact = p.emails.length ? `\nContact: ${p.emails.join(", ")}\n` : "";
-	return [
-		renderFrontmatter(fm),
-		`# ${p.company} — ${p.role}`,
-		"",
-		"## Posting",
-		"",
-		`${fence}text`,
-		p.postingText.replace(/\s+$/, ""),
+	const head = [renderFrontmatter(fm), `# ${p.company} — ${p.role}`, "", "## Posting", "", `${fence}text`].join("\n");
+	// Runs of blank lines are tidied only in the part the plugin writes; the pasted text between
+	// the fences is kept as pasted, blank lines included.
+	const tail = [
 		fence,
 		contact,
 		"## Requirements",
@@ -94,6 +90,7 @@ export function renderPostingNote(p: PostingNoteInput): string {
 	]
 		.join("\n")
 		.replace(/\n{3,}/g, "\n\n");
+	return `${head}\n${p.postingText.replace(/\s+$/, "")}\n${tail}`;
 }
 
 function scalar(v: FrontmatterValue | undefined): string {

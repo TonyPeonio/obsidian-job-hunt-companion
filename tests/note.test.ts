@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseFrontmatter, setFrontmatterValue } from "../src/core/frontmatter";
 import { lastUpdate, parsePostingNote, parseTimeline, postingFileName, renderPostingNote } from "../src/core/note";
+import * as sections from "../src/core/sections";
 import { appendToSection, findSections, sectionBody, splitLines, upsertSection } from "../src/core/sections";
 import { applyStatus, nextStatus } from "../src/core/status";
 import { SAMPLE_POSTING } from "./fakes";
@@ -48,6 +49,13 @@ describe("posting note rendering", () => {
 	it("uses a longer fence when the posting contains backticks", () => {
 		const note = renderPostingNote({ company: "A", role: "B", location: "", remote: "", deadline: null, salary: "", requirements: [], niceToHave: [], keywords: [], emails: [], url: "", postingText: "x\n```\ncode\n```\ny", today: TODAY });
 		expect(note).toContain("````text\nx\n```\ncode\n```\ny\n````");
+	});
+	it("keeps runs of blank lines inside the pasted posting", () => {
+		const posting = "Engineer at Acme\n\n\n\nWhat you will do\n\n\n- build things";
+		const note = renderPostingNote({ company: "A", role: "B", location: "", remote: "", deadline: null, salary: "", requirements: [], niceToHave: [], keywords: [], emails: [], url: "", postingText: posting, today: TODAY });
+		// Before the fix "verbatim" lost blank lines: every run of them became a single one.
+		expect(note).toContain("```text\n" + posting + "\n```\n\n## Requirements");
+		expect(note).toContain("## Notes\n\n## Timeline");
 	});
 	it("round-trips through the parser", () => {
 		const parsed = parsePostingNote(sampleNote());
@@ -98,6 +106,33 @@ describe("sections", () => {
 		expect(out).toBe("## A\n\nold a\n\n## Tailoring\n\nnew body\n\n## Timeline\n\n- 2026-11-07 — added\n");
 		expect(sectionBody(out, "Tailoring")).toBe("new body");
 		expect(upsertSection("## A\n\na\n", "Tailoring", "t")).toBe("## A\n\na\n\n## Tailoring\n\nt\n");
+	});
+	it("replacing a section leaves blank lines elsewhere in the note as they are", () => {
+		const content = "## Notes\n\n```\na\n\n\n\nb\n```\n\n## Tailoring\n\nold\n\n## Timeline\n\n\n\n- 2026-11-07 — added\n";
+		// Before the fix the code block came back as "a\n\nb" and the Timeline lost its spacing too.
+		expect(upsertSection(content, "Tailoring", "new")).toBe("## Notes\n\n```\na\n\n\n\nb\n```\n\n## Tailoring\n\nnew\n\n## Timeline\n\n\n\n- 2026-11-07 — added\n");
+	});
+	it("a level-1 heading ends the section above it, so replacing the section keeps what follows", () => {
+		const content = "## Timeline\n\n- 2026-11-07 — added\n\n## Tailoring\n\nold\n\n# Offer details\n\nBase 92k, start in June.\n";
+		// Before the fix "# Offer details" and the line under it were deleted with the old section.
+		expect(upsertSection(content, "Tailoring", "new")).toBe("## Timeline\n\n- 2026-11-07 — added\n\n## Tailoring\n\nnew\n\n# Offer details\n\nBase 92k, start in June.\n");
+		expect(sectionBody(content, "Tailoring")).toBe("old");
+		expect(findSections(splitLines("## A\n\na\n\n# H\n\nx\n\n## B\n\nb\n")).map((s) => [s.heading, s.start, s.end])).toEqual([["A", 0, 4], ["B", 8, 12]]);
+		// A "# " line inside a code block is not a heading.
+		expect(sectionBody("## Notes\n\n```sh\n# install\nnpm ci\n```\nafter\n", "Notes")).toBe("```sh\n# install\nnpm ci\n```\nafter");
+	});
+	it("keeps an existing section under another heading when it holds the user's text", () => {
+		const content = "## Notes\n\nn\n\n## Interview prep\n\ngenerated\nmine\n\n## Timeline\n\n- x\n";
+		const hasMine = (lines: string[]) => lines.includes("mine");
+		const out = sections.replaceGeneratedSection(content, "Interview prep", "new", hasMine, "Interview prep (earlier)");
+		expect(out.kept).toBe("Interview prep (earlier)");
+		expect(out.content).toBe("## Notes\n\nn\n\n## Interview prep\n\nnew\n\n## Interview prep (earlier)\n\ngenerated\nmine\n\n## Timeline\n\n- x\n");
+		// A second run on the same day does not reuse the heading of the section kept before.
+		const again = sections.replaceGeneratedSection(out.content.replace("new", "new\nmine"), "Interview prep", "newer", hasMine, "Interview prep (earlier)");
+		expect(again.kept).toBe("Interview prep (earlier) (2)");
+		expect(again.content).toContain("## Interview prep\n\nnewer\n\n## Interview prep (earlier) (2)\n\nnew\nmine\n\n## Interview prep (earlier)\n\ngenerated\nmine\n");
+		// Nothing of the user's: plain replacement.
+		expect(sections.replaceGeneratedSection(content, "Interview prep", "new", () => false, "kept")).toEqual({ content: upsertSection(content, "Interview prep", "new"), kept: null });
 	});
 });
 

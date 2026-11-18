@@ -91,9 +91,7 @@ export class OllamaClient {
 			if (req.signal?.aborted) throw err;
 			if (this.fallbackPost) {
 				body.stream = false;
-				const r = await this.fallbackPost(url, JSON.stringify(body), "POST");
-				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
-				const json = JSON.parse(r.text) as Record<string, unknown>;
+				const json = await this.viaFallback(url, JSON.stringify(body), "POST");
 				const raw = ((json.message ?? {}) as Record<string, unknown>).content;
 				const content = stripThinkTags(typeof raw === "string" ? raw : "");
 				req.onDelta?.(content);
@@ -130,13 +128,34 @@ export class OllamaClient {
 		} catch (err) {
 			if (err instanceof OllamaError) throw err;
 			if (signal?.aborted) throw err;
-			if (this.fallbackPost) {
-				const r = await this.fallbackPost(url, payload, method);
-				if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
-				return JSON.parse(r.text) as Record<string, unknown>;
-			}
+			if (this.fallbackPost) return this.viaFallback(url, payload, method);
 			throw new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(err as Error).message})`);
 		}
+	}
+
+	/**
+	 * The second transport. When it cannot connect either, the error says so in the same words
+	 * as the first one (its own message, e.g. "net::ERR_CONNECTION_REFUSED", is not something
+	 * `explainOllamaError` can be expected to recognise); a reply that is not JSON means the URL
+	 * points at something other than Ollama.
+	 */
+	private async viaFallback(url: string, payload: string | undefined, method: "GET" | "POST"): Promise<Record<string, unknown>> {
+		const post = this.fallbackPost;
+		let r: { status: number; text: string };
+		try {
+			if (!post) throw new Error("no second transport");
+			r = await post(url, payload, method);
+		} catch (err) {
+			throw new OllamaError(`Cannot reach Ollama at ${this.baseUrl}. Is it running? (${(err as Error).message})`);
+		}
+		if (r.status >= 400) throw new OllamaError(extractError(r.text, r.status), r.status);
+		try {
+			const json: unknown = JSON.parse(r.text);
+			if (json && typeof json === "object" && !Array.isArray(json)) return json as Record<string, unknown>;
+		} catch {
+			// not JSON: reported below
+		}
+		throw new OllamaError(`${this.baseUrl} answered, but not the way Ollama does (the reply was not a JSON object). Check the Ollama URL in settings.`);
 	}
 }
 

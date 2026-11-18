@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import * as interview from "../src/core/interview";
+import * as tailor from "../src/core/tailor";
 import { interviewSystemPrompt, interviewUserMessage, parseInterviewQuestions, renderInterviewPrep } from "../src/core/interview";
 import { bulletInResume, parseTailoring, renderTailoring, resumeBullets, tailorSystemPrompt, tailorUserMessage, type TailorInput } from "../src/core/tailor";
 
@@ -69,6 +71,19 @@ describe("tailoring", () => {
 		expect(text).toContain('- Now: "o"\n  - Suggestion: s');
 		expect(text).toContain("_1 quoted bullet was not found in the resume and was dropped._");
 	});
+	it("tells its own section from one the user wrote in", () => {
+		const meta = { today: "2026-11-07", model: "qwen3.5:9b", resumePath: "CV/Resume.md" };
+		const full = renderTailoring({ matches: [{ requirement: "R — one", bullet: 'B "quoted"' }], gaps: ["g", "**bold** gap"], rewordings: [{ original: "o", suggestion: "s" }], dropped: 1 }, meta);
+		const empty = renderTailoring({ matches: [], gaps: [], rewordings: [], dropped: 2 }, meta);
+		expect(tailor.tailoringHasUserText(full.split("\n"))).toBe(false);
+		expect(tailor.tailoringHasUserText(empty.split("\n"))).toBe(false);
+		expect(tailor.tailoringHasUserText(["", ...full.split("\n"), "", ""])).toBe(false);
+		expect(tailor.tailoringHasUserText([...full.split("\n"), "", "Ask Sam about dbt."])).toBe(true);
+		expect(tailor.tailoringHasUserText(full.replace("### Matches\n", "### Matches\n\nMy own view: the first one is weak.\n").split("\n"))).toBe(true);
+		expect(tailor.tailoringHasUserText([...full.split("\n"), "", "### My plan", "", "- take the dbt course"])).toBe(true);
+		expect(tailor.tailoringIsEmpty({ matches: [], gaps: [], rewordings: [], dropped: 3 })).toBe(true);
+		expect(tailor.tailoringIsEmpty({ matches: [], gaps: ["g"], rewordings: [], dropped: 0 })).toBe(false);
+	});
 	it("builds prompts with the grounding rule, the requirement list and the resume", () => {
 		const sys = tailorSystemPrompt();
 		expect(sys).toMatch(/VERBATIM/);
@@ -95,6 +110,22 @@ describe("interview prep", () => {
 		const text = renderInterviewPrep([{ kind: "technical", question: "How would you backfill a failed Airflow run?", checking: "Operational judgement." }], { today: "2026-11-07", model: "m" });
 		expect(text).toContain("1. **How would you backfill a failed Airflow run?** _(technical)_\n    - What they are checking: Operational judgement.\n    - My answer:");
 		expect(text).toContain("none are suggested");
+	});
+	it("tells its own draft from one the user answered in", () => {
+		const draft = renderInterviewPrep(
+			[
+				{ kind: "technical", question: "How would you backfill a failed Airflow run?", checking: "Operational judgement." },
+				{ kind: "behavioural", question: "Tell me about a **hard** deadline _(really)_", checking: "" },
+			],
+			{ today: "2026-11-07", model: "qwen3.5:9b" },
+		);
+		expect(interview.interviewPrepHasUserText(draft.split("\n"))).toBe(false);
+		expect(interview.interviewPrepHasUserText(["", ...draft.split("\n"), "", ""])).toBe(false);
+		// Windows line ends and a space left after "My answer:" are still an untouched draft.
+		expect(interview.interviewPrepHasUserText(draft.split("\n").map((l) => (l.endsWith("My answer:") ? `${l} \r` : `${l}\r`)))).toBe(false);
+		expect(interview.interviewPrepHasUserText(draft.replace("    - My answer:", "    - My answer: I would clear the task and rerun it.").split("\n"))).toBe(true);
+		expect(interview.interviewPrepHasUserText(draft.replace("    - My answer:", "    - My answer:\n        - clear the task").split("\n"))).toBe(true);
+		expect(interview.interviewPrepHasUserText([...draft.split("\n"), "", "Practise these with Sam on Friday."])).toBe(true);
 	});
 	it("builds prompts that ask for exactly eight grounded questions", () => {
 		expect(interviewSystemPrompt()).toContain("Exactly 8 questions");

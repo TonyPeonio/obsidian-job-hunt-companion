@@ -57,6 +57,24 @@ export function parseInterviewQuestions(reply: string, max = QUESTION_COUNT): In
 	return out;
 }
 
+/**
+ * True when an existing `## Interview prep` body holds anything `renderInterviewPrep` does not
+ * write: an answer after "My answer:", lines under it, or any other text. Such a section is
+ * the user's and must not be replaced by a new draft.
+ */
+export function interviewPrepHasUserText(bodyLines: string[]): boolean {
+	for (const raw of bodyLines) {
+		const l = raw.trimEnd();
+		if (l === "") continue;
+		if (/^_Drafted \d{4}-\d{2}-\d{2} by .+ none are suggested\._$/.test(l)) continue;
+		if (/^\d+\. \*\*.+\*\* _\((?:behavioural|technical)\)_$/.test(l)) continue;
+		if (/^ {4}- What they are checking: \S/.test(l)) continue;
+		if (/^ {4}- My answer:$/.test(l)) continue;
+		return true;
+	}
+	return false;
+}
+
 export function renderInterviewPrep(questions: InterviewQuestion[], meta: { today: string; model: string }): string {
 	const lines = [`_Drafted ${meta.today} by ${meta.model} from this note's requirements and keywords. Write your own answers under each question; none are suggested._`, ""];
 	questions.forEach((q, i) => {

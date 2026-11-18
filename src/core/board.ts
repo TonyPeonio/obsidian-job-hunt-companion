@@ -4,6 +4,7 @@
  */
 
 import { daysBetween } from "./dates";
+import { parseFrontmatter } from "./frontmatter";
 import { lastUpdate, parsePostingNote } from "./note";
 import { ACTIVE_STATUSES, STATUSES, type Status } from "./status";
 import { notesInFolder, type VaultAccess } from "./vault";
@@ -44,6 +45,15 @@ export async function loadJobs(vault: VaultAccess, folder: string): Promise<JobR
 		});
 	}
 	return out;
+}
+
+/**
+ * True when an existing note at the board's path may be rewritten: it is empty, or its
+ * properties say `source: board` (which every board this plugin writes carries). Anything
+ * else is a note of the user's that happens to have the board's name.
+ */
+export function isBoardNote(content: string): boolean {
+	return content.trim() === "" || parseFrontmatter(content).data.source === "board";
 }
 
 function cell(s: string): string {

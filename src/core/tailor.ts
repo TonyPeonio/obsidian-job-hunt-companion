@@ -141,6 +141,38 @@ export function parseTailoring(reply: string, input: TailorInput): Tailoring | n
 	return { matches, gaps, rewordings, dropped };
 }
 
+const TAILORING_FIXED_LINES = new Set(["_No resume bullet was matched to a requirement._", "_No gaps named._", "_Suggestions, not edits. Keep only what is true._", "_None._"]);
+
+/**
+ * True when an existing `## Tailoring` body holds a line `renderTailoring` does not write
+ * where it stands: a paragraph, a heading of the user's own, a bullet outside the three lists.
+ * A bullet the user adds to the keyword gaps list looks like a generated one and is not seen.
+ */
+export function tailoringHasUserText(bodyLines: string[]): boolean {
+	let part = "";
+	for (const raw of bodyLines) {
+		const l = raw.trimEnd();
+		if (l === "") continue;
+		if (l === "### Matches" || l === "### Keyword gaps" || l === "### Suggested rewordings") {
+			part = l;
+			continue;
+		}
+		if (TAILORING_FIXED_LINES.has(l)) continue;
+		if (/^_Written \d{4}-\d{2}-\d{2} by .+ the resume was not changed\._$/.test(l)) continue;
+		if (/^_\d+ quoted bullets? (?:was|were) not found in the resume and (?:was|were) dropped\._$/.test(l)) continue;
+		if (part === "### Matches" && /^- \*\*.+\*\* — ".+"$/.test(l)) continue;
+		if (part === "### Keyword gaps" && /^- \S/.test(l)) continue;
+		if (part === "### Suggested rewordings" && (/^- Now: ".+"$/.test(l) || /^ {2}- Suggestion: \S/.test(l))) continue;
+		return true;
+	}
+	return false;
+}
+
+/** True when the model named nothing at all: writing that would replace an earlier result with an empty one. */
+export function tailoringIsEmpty(t: Tailoring): boolean {
+	return t.matches.length + t.gaps.length + t.rewordings.length === 0;
+}
+
 export function renderTailoring(t: Tailoring, meta: { today: string; model: string; resumePath: string }): string {
 	const lines: string[] = [`_Written ${meta.today} by ${meta.model} from [[${meta.resumePath.replace(/\.md$/, "")}]]. Suggestions only; the resume was not changed._`, "", "### Matches", ""];
 	if (t.matches.length === 0) lines.push("_No resume bullet was matched to a requirement._");

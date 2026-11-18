@@ -1,21 +1,26 @@
 import { Notice, Plugin, TFile, normalizePath, requestUrl } from "obsidian";
-import { BOARD_FILE, loadJobs, renderBoard } from "./core/board";
+import { BOARD_FILE, isBoardNote, loadJobs, renderBoard } from "./core/board";
 import { today } from "./core/dates";
 import { extractPosting } from "./core/extract";
-import { renderIcs } from "./core/ics";
-import { interviewSystemPrompt, interviewUserMessage, parseInterviewQuestions, renderInterviewPrep } from "./core/interview";
+import { isOwnCalendar, renderIcs } from "./core/ics";
+import { interviewPrepHasUserText, interviewSystemPrompt, interviewUserMessage, parseInterviewQuestions, renderInterviewPrep } from "./core/interview";
 import { parsePostingNote, postingFileName, renderPostingNote, type PostingNote } from "./core/note";
 import { OllamaClient, explainOllamaError } from "./core/ollama";
 import { emptyModelPosting, extractionSystemPrompt, extractionUserMessage, mergePosting, parseJsonReply, validateModelPosting, type ModelPosting } from "./core/posting";
-import { appendToSection, upsertSection } from "./core/sections";
+import { appendToSection, replaceGeneratedSection } from "./core/sections";
 import { applyStatus, timelineLine } from "./core/status";
-import { parseTailoring, renderTailoring, resumeBullets, tailorSystemPrompt, tailorUserMessage } from "./core/tailor";
+import { parseTailoring, renderTailoring, resumeBullets, tailorSystemPrompt, tailorUserMessage, tailoringHasUserText, tailoringIsEmpty } from "./core/tailor";
 import { writeNote } from "./core/vault";
 import { ObsidianVault } from "./obsidian-vault";
 import { PostingModal } from "./posting-modal";
 import { DEFAULT_SETTINGS, type JobHuntSettings } from "./settings";
 import { JobHuntSettingTab } from "./settings-tab";
 import { StatusModal } from "./status-modal";
+
+/** The sentence a Notice adds when an earlier section was kept rather than replaced. */
+function keptNote(kept: string | null): string {
+	return kept ? ` The earlier section had text of yours in it, so it was not replaced: it is now under "${kept}", right below the new one.` : "";
+}
 
 export default class JobHuntCompanionPlugin extends Plugin {
 	settings: JobHuntSettings = { ...DEFAULT_SETTINGS };
@@ -141,16 +146,26 @@ export default class JobHuntCompanionPlugin extends Plugin {
 		const date = today();
 		const path = normalizePath(`${this.settings.jobsFolder}/${BOARD_FILE}`);
 		try {
+			// The board is rewritten whole, so a note of the user's that happens to sit at its path
+			// (a kanban "Board.md", say) must not be taken for it.
+			if (this.vault.exists(path) && !isBoardNote(await this.vault.read(path))) {
+				new Notice(`${path} already exists and is not a board this plugin wrote (its properties do not say "source: board"), so it was left as it is. Rename or move that note, or pick another jobs folder in settings, then run the command again.`, 15000);
+				return;
+			}
 			const jobs = await loadJobs(this.vault, this.settings.jobsFolder);
 			await writeNote(this.vault, path, renderBoard(jobs, date));
 			let extra = "";
 			if (this.settings.exportIcs) {
 				const icsPath = normalizePath(this.settings.icsPath);
-				await writeNote(this.vault, icsPath, renderIcs(jobs, date, new Date()));
-				extra = ` Deadlines exported to ${icsPath}.`;
+				if (this.vault.exists(icsPath) && !isOwnCalendar(await this.vault.read(icsPath))) {
+					extra = ` Deadlines were not exported: ${icsPath} already exists and is not a calendar this plugin wrote, so it was left as it is. Pick another calendar file path in settings.`;
+				} else {
+					await writeNote(this.vault, icsPath, renderIcs(jobs, date, new Date()));
+					extra = ` Deadlines exported to ${icsPath}.`;
+				}
 			}
 			await this.app.workspace.openLinkText(path, "", false);
-			new Notice(`Board refreshed from ${jobs.length} posting${jobs.length === 1 ? "" : "s"}.${extra}`);
+			new Notice(`Board refreshed from ${jobs.length} posting${jobs.length === 1 ? "" : "s"}.${extra}`, extra.includes("not exported") ? 15000 : undefined);
 		} catch (err) {
 			new Notice(`Could not refresh the board: ${(err as Error).message}`, 10000);
 		}
@@ -164,7 +179,13 @@ export default class JobHuntCompanionPlugin extends Plugin {
 			new Notice(`Resume note not found at ${resumePath}. Set its path in settings.`, 8000);
 			return;
 		}
-		const resumeText = await this.vault.read(resumePath);
+		let resumeText: string;
+		try {
+			resumeText = await this.vault.read(resumePath);
+		} catch (err) {
+			new Notice(`Could not read ${resumePath}: ${(err as Error).message}`, 8000);
+			return;
+		}
 		if (resumeBullets(resumeText).length === 0) {
 			new Notice(`${resumePath} has no bullet lines. Tailor quotes "- " bullets from the resume, so write your experience as bullets.`, 8000);
 			return;
@@ -175,8 +196,9 @@ export default class JobHuntCompanionPlugin extends Plugin {
 		}
 		const input = { company: note.company, role: note.role, requirements: note.requirements, keywords: note.keywords, resumeText };
 		const notice = new Notice(`Comparing the resume with the posting using ${this.settings.model}…`, 0);
+		let reply: string;
 		try {
-			const reply = await this.client.chat({
+			reply = await this.client.chat({
 				model: this.settings.model,
 				messages: [
 					{ role: "system", content: tailorSystemPrompt() },
@@ -187,17 +209,28 @@ export default class JobHuntCompanionPlugin extends Plugin {
 				think: false,
 				format: "json",
 			});
-			const tailoring = parseTailoring(reply, input);
-			if (!tailoring) throw new Error("The model's reply was not JSON. Try again or pick a larger model.");
-			const date = today();
-			const section = renderTailoring(tailoring, { today: date, model: this.settings.model, resumePath });
-			await this.app.vault.process(file, (content) => appendToSection(upsertSection(content, "Tailoring", section), "Timeline", timelineLine(date, "tailoring written")));
-			notice.hide();
-			new Notice(`Tailoring written: ${tailoring.matches.length} matches, ${tailoring.gaps.length} gaps, ${tailoring.rewordings.length} rewordings${tailoring.dropped ? `; ${tailoring.dropped} ungrounded quotes dropped` : ""}.`, 8000);
 		} catch (err) {
-			notice.hide();
 			new Notice(explainOllamaError(err, this.settings.model, this.settings.ollamaUrl), 10000);
+			return;
+		} finally {
+			notice.hide();
 		}
+		const tailoring = parseTailoring(reply, input);
+		if (!tailoring) {
+			new Notice(`${this.settings.model} did not reply with JSON, so the note was left as it is. Try again or pick a larger model.`, 10000);
+			return;
+		}
+		if (tailoringIsEmpty(tailoring)) {
+			// Writing this would replace an earlier, useful Tailoring section with three empty lists.
+			const dropped = tailoring.dropped ? ` (${tailoring.dropped} quoted bullet${tailoring.dropped === 1 ? " was" : "s were"} not in the resume and dropped)` : "";
+			new Notice(`${this.settings.model} named no matches, gaps or rewordings${dropped}, so the note was left as it is. Try again or pick a larger model.`, 10000);
+			return;
+		}
+		const date = today();
+		const section = renderTailoring(tailoring, { today: date, model: this.settings.model, resumePath });
+		const kept = await this.writeGeneratedSection(file, "Tailoring", section, tailoringHasUserText, timelineLine(date, "tailoring written"), date);
+		if (kept === undefined) return;
+		new Notice(`Tailoring written: ${tailoring.matches.length} matches, ${tailoring.gaps.length} gaps, ${tailoring.rewordings.length} rewordings${tailoring.dropped ? `; ${tailoring.dropped} ungrounded quotes dropped` : ""}.${keptNote(kept)}`, kept ? 15000 : 8000);
 	}
 
 	async interviewPrep(file: TFile): Promise<void> {
@@ -208,8 +241,9 @@ export default class JobHuntCompanionPlugin extends Plugin {
 			return;
 		}
 		const notice = new Notice(`Drafting interview questions with ${this.settings.model}…`, 0);
+		let reply: string;
 		try {
-			const reply = await this.client.chat({
+			reply = await this.client.chat({
 				model: this.settings.model,
 				messages: [
 					{ role: "system", content: interviewSystemPrompt() },
@@ -220,21 +254,48 @@ export default class JobHuntCompanionPlugin extends Plugin {
 				think: false,
 				format: "json",
 			});
-			const questions = parseInterviewQuestions(reply);
-			if (!questions) throw new Error("The model's reply was not JSON. Try again or pick a larger model.");
-			if (questions.length === 0) throw new Error("The model returned no questions. Try again.");
-			const date = today();
-			const section = renderInterviewPrep(questions, { today: date, model: this.settings.model });
-			await this.app.vault.process(file, (content) => appendToSection(upsertSection(content, "Interview prep", section), "Timeline", timelineLine(date, "interview prep drafted")));
-			notice.hide();
-			new Notice(`${questions.length} interview questions written under "Interview prep".`);
 		} catch (err) {
-			notice.hide();
 			new Notice(explainOllamaError(err, this.settings.model, this.settings.ollamaUrl), 10000);
+			return;
+		} finally {
+			notice.hide();
 		}
+		const questions = parseInterviewQuestions(reply);
+		if (!questions || questions.length === 0) {
+			new Notice(`${this.settings.model} ${questions ? "returned no questions" : "did not reply with JSON"}, so the note was left as it is. Try again or pick a larger model.`, 10000);
+			return;
+		}
+		const date = today();
+		const section = renderInterviewPrep(questions, { today: date, model: this.settings.model });
+		const kept = await this.writeGeneratedSection(file, "Interview prep", section, interviewPrepHasUserText, timelineLine(date, "interview prep drafted"), date);
+		if (kept === undefined) return;
+		new Notice(`${questions.length} interview questions written under "Interview prep".${keptNote(kept)}`, kept ? 15000 : undefined);
 	}
 
 	// ---------------------------------------------------------------- helpers
+
+	/**
+	 * Writes a regenerated section and its Timeline line into the note as it is now (not as it
+	 * was when the model was asked). An earlier section holding text of the user's is kept
+	 * under a dated heading instead of being replaced; resolves with that heading, with null
+	 * when nothing had to be kept, and with undefined (after a Notice) when the note could not
+	 * be written.
+	 */
+	private async writeGeneratedSection(file: TFile, heading: string, body: string, hasUserText: (bodyLines: string[]) => boolean, timeline: string, date: string): Promise<string | null | undefined> {
+		const outcome: { kept: string | null } = { kept: null };
+		try {
+			await this.app.vault.process(file, (content) => {
+				const replaced = replaceGeneratedSection(content, heading, body, hasUserText, `${heading} (earlier, kept ${date})`);
+				outcome.kept = replaced.kept;
+				return appendToSection(replaced.content, "Timeline", timeline);
+			});
+		} catch (err) {
+			// A vault failure, not a model one: say which note, and do not call it an Ollama error.
+			new Notice(`Could not update ${file.path}: ${(err as Error).message}`, 10000);
+			return undefined;
+		}
+		return outcome.kept;
+	}
 
 	private async readPosting(file: TFile): Promise<PostingNote | null> {
 		let content: string;

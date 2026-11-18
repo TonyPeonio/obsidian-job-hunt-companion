@@ -3,10 +3,27 @@
 export class Plugin {}
 export class ItemView {}
 export class Modal {}
+export class SuggestModal {
+	setPlaceholder(): void {}
+	open(): void {}
+	close(): void {}
+	onClose(): void {}
+}
 export class PluginSettingTab {}
 export class Setting {}
-export class Notice {}
-export class TFile {}
+/** Records every message shown, so a test can read what the user would have seen. */
+export class Notice {
+	static shown: string[] = [];
+	constructor(public message: string = "") {
+		Notice.shown.push(message);
+	}
+	hide(): void {}
+}
+export class TFile {
+	path = "";
+	basename = "";
+	extension = "md";
+}
 export class TFolder {}
 export class MarkdownView {}
 export class WorkspaceLeaf {}
