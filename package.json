@@ -1,6 +1,6 @@
 {
   "name": "job-hunt-companion",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Track job applications as notes: paste a posting, get a structured note and a board; a local model tailors your resume bullets and drafts interview questions.",
   "main": "main.js",
   "private": true,

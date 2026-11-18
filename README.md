@@ -39,12 +39,16 @@ to a job board, a vendor or anyone else.
    The note opens as `Jobs/<Company> - <Role>.md` with status `wishlist`. Check the frontmatter:
    the deadline and salary are what the regexes found, so a posting that says "end of month" will
    have an empty deadline for you to fill.
-2. Tick the requirements you meet under `## Fit`; keep your own notes under `## Notes`.
+2. Under `## Fit`, write next to each requirement how you meet it (plain bullets, not checkboxes);
+   keep your own notes under `## Notes`.
 3. When you apply, run **Change status** with the note open and pick *applied*: `applied_on` is
    set to today and the timeline gets a dated line. Keep going through phone screen, interview,
    offer, rejected or withdrawn.
 4. **Open the board** writes `Jobs/Board.md`: what is due in the next 14 days, what has had no
-   update in 21 days, then a table per status. Re-running it rewrites only that note.
+   update in 21 days, then a table per status. Re-running it rewrites only that note. A note
+   already at that path that the plugin did not write (no `source: board` property) is left as it
+   is and the command says so; the same goes for a file at the calendar path that is not one of
+   its calendars.
 5. With a posting note open, **Tailor resume to this posting** compares your resume note (set its
    path in settings; default `Resume.md`) with the posting and writes matches, keyword gaps and
    suggested rewordings under `## Tailoring`. **Draft interview prep** writes eight questions
@@ -99,9 +103,16 @@ keywords:
 - 2026-11-12 — applied
 ````
 
-`## Tailoring` and `## Interview prep` are added (or replaced) by their commands. Everything else
-in the note is yours; the plugin edits only the frontmatter key it changes and the section it
-owns.
+`## Tailoring` and `## Interview prep` are added (or replaced) by their commands. A section you
+have written in is not replaced: when you run the command again and the old section holds
+anything the plugin did not write (an answer after `My answer:`, a paragraph of your own), the
+old section stays, complete, under `## Interview prep (earlier, kept <date>)` (or
+`## Tailoring (earlier, kept <date>)`) right below the new one. Two limits: a bullet you add to
+the keyword gaps list looks like a generated one, and so does a change to the wording of a
+generated line; neither is noticed. A reply with no questions, or with no matches, gaps or
+rewordings at all, is not written. Everything else in the note is yours; the plugin edits only
+the frontmatter key it changes and the section it owns. A section ends at the next `## ` or `# `
+heading.
 
 ### How it works
 
@@ -142,7 +153,8 @@ otherwise it is dropped and counted. At most 5 gaps and 3 rewordings are kept.
 ## Privacy and network use
 
 The plugin makes network requests only to the Ollama URL you set (localhost by default), and only
-when you run *Add a posting* (with Ollama reachable), *Tailor* or *Interview prep*. It does not
+when you run *Add a posting* (which first asks whether Ollama is there), *Tailor* or *Interview
+prep*, or open the plugin's settings (which lists the installed models). It does not
 talk to job boards, does not fetch the posting URL you paste, and sends nothing anywhere else. It
 reads the notes in the jobs folder and your resume note, and writes under the jobs folder. No
 telemetry, no accounts.
